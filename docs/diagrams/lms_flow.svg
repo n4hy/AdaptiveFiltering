@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="220" viewBox="0 0 900 220">
+  <style>
+    .blk { fill:#fff; stroke:#111; stroke-width:2; }
+    .in  { fill:#e6f2ff; stroke:#111; stroke-width:2; }
+    .out { fill:#ffe6e6; stroke:#111; stroke-width:2; }
+    .upd { fill:#eef7ee; stroke:#111; stroke-width:2; }
+    .err { fill:#fff3cc; stroke:#111; stroke-width:2; }
+    text { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; font-size:16px; fill:#111; }
+    .t { font-weight:600; }
+    .s { font-size:13px; }
+    .w { stroke:#111; stroke-width:2; fill:none; marker-end:url(#arrow); }
+  </style>
+  <defs>
+    <marker id="arrow" markerWidth="12" markerHeight="12" refX="10" refY="6" orient="auto">
+      <path d="M0,0 L12,6 L0,12 z" fill="#111"/>
+    </marker>
+  </defs>
+
+  <rect class="in" x="30" y="70" width="130" height="60" rx="10"/>
+  <text class="t" x="95" y="105" text-anchor="middle">x[n]</text>
+  <text class="s" x="95" y="125" text-anchor="middle">(reference)</text>
+
+  <rect class="blk" x="210" y="60" width="250" height="80" rx="12"/>
+  <text class="t" x="335" y="96" text-anchor="middle">Adaptive FIR</text>
+  <text class="s" x="335" y="122" text-anchor="middle">y[n] = Σ conj(w[k]) x[n−k]</text>
+
+  <rect class="out" x="520" y="70" width="130" height="60" rx="10"/>
+  <text class="t" x="585" y="105" text-anchor="middle">y[n]</text>
+
+  <rect class="in" x="520" y="150" width="130" height="50" rx="10"/>
+  <text class="t" x="585" y="180" text-anchor="middle">d[n]</text>
+
+  <rect class="err" x="690" y="110" width="180" height="70" rx="12"/>
+  <text class="t" x="780" y="145" text-anchor="middle">e[n] = d − y</text>
+
+  <rect class="upd" x="210" y="150" width="250" height="55" rx="12"/>
+  <text class="t" x="335" y="183" text-anchor="middle">LMS / NLMS Update</text>
+
+  <path class="w" d="M160 100 L210 100"/>
+  <path class="w" d="M460 100 L520 100"/>
+  <path class="w" d="M650 175 L690 150"/>
+  <path class="w" d="M650 100 L690 135"/>
+  <path class="w" d="M780 110 L460 145"/>
+  <path class="w" d="M460 145 L460 150"/>
+  <path class="w" d="M335 150 L335 140"/>
+  <path class="w" d="M335 140 L210 120"/>
+</svg>

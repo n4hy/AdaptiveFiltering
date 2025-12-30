@@ -1,0 +1,8 @@
+build/
+build*/
+*.o
+*.a
+*.so
+*.dylib
+.DS_Store
+*.pyc
