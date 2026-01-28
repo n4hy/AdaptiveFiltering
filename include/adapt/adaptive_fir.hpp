@@ -3,6 +3,7 @@
 #include "adapt/traits.hpp"
 #include "adapt/smooth_fft.hpp"
 #include "adapt/fftw_wrap.hpp"
+#include "adapt/kernels/kernels.hpp"
 
 #include <complex>
 #include <cstddef>
@@ -43,6 +44,12 @@ public:
   std::size_t filter_len() const { return M_; }
   Algorithm algorithm() const { return alg_; }
   const std::vector<T>& weights() const { return w_; }
+
+  // Parameter accessors
+  float mu() const { return p_.mu; }
+  float eps() const { return p_.eps; }
+  void set_mu(float mu) { p_.mu = mu; }
+  void set_eps(float eps) { p_.eps = eps; }
 
   void set_weights(const std::vector<T>& w) {
     if (w.size() != M_) throw std::runtime_error("weight size mismatch");
@@ -112,6 +119,11 @@ private:
   // xvec[0] is most recent sample (tap0 multiplies most recent)
   void get_xvec(std::vector<T>& xvec_out) const {
     xvec_out.resize(M_);
+    get_xvec_into(xvec_out);
+  }
+
+  // Version that assumes xvec_out is already sized to M_ (avoids allocation)
+  void get_xvec_into(std::vector<T>& xvec_out) const {
     std::size_t idx = (xhist_pos_ + M_ - 1) % M_;
     for (std::size_t k = 0; k < M_; ++k) {
       xvec_out[k] = xhist_[idx];
@@ -121,16 +133,23 @@ private:
 
   T dot_wH_x(const std::vector<T>& xvec) const {
     // y = sum conj(w[k]) * xvec[k]  (W^H x)
-    T acc{};
-    for (std::size_t k = 0; k < M_; ++k) acc += conj_if_needed(w_[k]) * xvec[k];
-    return acc;
+    // Use SIMD-optimized kernel for complex dot product
+    if constexpr (is_complex_v<T>) {
+      // For complex: we want conj(w) dot x = sum(conj(w[k]) * x[k])
+      // The kernel computes sum(conj(a[k]) * b[k]), so pass w as first arg
+      return kernels::dot_product_cf32(w_.data(), xvec.data(), M_);
+    } else {
+      return kernels::dot_product_f32(w_.data(), xvec.data(), M_);
+    }
   }
 
   void process_samplewise(Span<const T> x, Span<const T> d, Span<T> y_out) {
-    std::vector<T> xvec;
+    // Pre-allocate xvec to avoid repeated allocations
+    std::vector<T> xvec(M_);
+
     for (std::size_t n = 0; n < x.size(); ++n) {
       push_sample(x[n]);
-      get_xvec(xvec);
+      get_xvec_into(xvec);
 
       T y = dot_wH_x(xvec);
       if (!y_out.empty()) y_out[n] = y;
@@ -139,15 +158,23 @@ private:
 
       float denom = 1.0f;
       if (alg_ == Algorithm::NLMS) {
-        float pwr = p_.eps;
-        for (std::size_t k = 0; k < M_; ++k) pwr += abs2(xvec[k]);
-        denom = pwr;
+        // Use SIMD kernel for sum of squared magnitudes
+        if constexpr (is_complex_v<T>) {
+          denom = p_.eps + kernels::sum_norm_cf32(xvec.data(), M_);
+        } else {
+          denom = p_.eps + kernels::sum_squares_f32(xvec.data(), M_);
+        }
       }
       float g = p_.mu / denom;
 
       // w <- w + g * conj(e) * x
-      T ce = conj_if_needed(e);
-      for (std::size_t k = 0; k < M_; ++k) w_[k] += (g * ce) * xvec[k];
+      // Use SIMD kernel for fused multiply-add
+      T scale = g * conj_if_needed(e);
+      if constexpr (is_complex_v<T>) {
+        kernels::fmac_cf32(w_.data(), scale, xvec.data(), M_);
+      } else {
+        kernels::fmac_f32(w_.data(), scale, xvec.data(), M_);
+      }
     }
   }
 
@@ -248,13 +275,13 @@ private:
       // FFT(u)
       fft_.forward(U_.data());
 
-      // Y = W * U
-      for (std::size_t k = 0; k < Nfft_; ++k) Y_[k] = W_[k] * U_[k];
+      // Y = W * U (use SIMD kernel)
+      kernels::mul_cf32(Y_.data(), W_.data(), U_.data(), Nfft_);
 
       // IFFT(Y)
       fft_.inverse(Y_.data());
       const float invN = 1.0f / static_cast<float>(Nfft_);
-      for (auto& v : Y_) v *= invN;
+      kernels::scale_inplace_cf32(Y_.data(), invN, Nfft_);
 
       // error padding
       std::fill(Epad_.begin(), Epad_.end(), cplx{0.0f, 0.0f});
@@ -280,9 +307,9 @@ private:
 
       // corr = IFFT( conj(U) * FFT(Epad) )
       fft_.forward(Epad_.data());
-      for (std::size_t k = 0; k < Nfft_; ++k) Epad_[k] = std::conj(U_[k]) * Epad_[k];
+      kernels::conj_mul_cf32(Epad_.data(), U_.data(), Epad_.data(), Nfft_);
       fft_.inverse(Epad_.data());
-      for (auto& v : Epad_) v *= invN;
+      kernels::scale_inplace_cf32(Epad_.data(), invN, Nfft_);
 
       float denom = 1.0f;
       if (alg_ == Algorithm::BLOCK_NLMS) denom = block_energy;

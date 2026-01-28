@@ -25,8 +25,8 @@ public:
     af_ = std::make_unique<adapt::AdaptiveFIR<float>>(filter_len_, to_alg(alg), params_);
     af_->set_weights(w);
   }
-  void set_mu(float mu) override { params_.mu = mu; }
-  void set_eps(float eps) override { params_.eps = eps; }
+  void set_mu(float mu) override { params_.mu = mu; af_->set_mu(mu); }
+  void set_eps(float eps) override { params_.eps = eps; af_->set_eps(eps); }
   void set_output_mode(output_mode_t m) override { mode_ = m; }
 
   int work(int noutput_items,

@@ -1,11 +1,50 @@
 #include "adapt/fftw_wrap.hpp"
 #include <fftw3.h>
 #include <stdexcept>
+#include <mutex>
 
 namespace adapt {
 
+// FFTW planner is not thread-safe by default. We protect plan creation/destruction
+// with a global mutex. This is the recommended approach per FFTW documentation.
+namespace {
+  std::mutex& get_fftw_mutex() {
+    static std::mutex mtx;
+    return mtx;
+  }
+
+#ifdef ADAPT_HAVE_FFTW_THREADS
+  // One-time initialization to enable thread-safe execution (not planning)
+  // Requires linking with fftw3f_threads
+  struct FFTWThreadInit {
+    FFTWThreadInit() {
+      fftwf_init_threads();
+    }
+    ~FFTWThreadInit() {
+      fftwf_cleanup_threads();
+    }
+  };
+
+  void ensure_fftw_threads() {
+    static FFTWThreadInit init;
+    (void)init;
+  }
+#else
+  // No FFTW threads library available - mutex protection alone is sufficient
+  // for thread-safe planning, but concurrent FFT execution on different data
+  // is still safe with the same plan.
+  void ensure_fftw_threads() {
+    // No-op when FFTW threads not available
+  }
+#endif
+}
+
 FFTWPlanC::FFTWPlanC(std::size_t nfft) : nfft_(nfft) {
   if (nfft_ == 0) throw std::runtime_error("nfft must be > 0");
+
+  ensure_fftw_threads();
+
+  std::lock_guard<std::mutex> lock(get_fftw_mutex());
 
   fftwf_complex* buf = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * nfft_);
   if (!buf) throw std::runtime_error("fftwf_malloc failed");
@@ -24,8 +63,11 @@ FFTWPlanC::FFTWPlanC(std::size_t nfft) : nfft_(nfft) {
 }
 
 FFTWPlanC::~FFTWPlanC() {
-  if (plan_fwd_) fftwf_destroy_plan((fftwf_plan)plan_fwd_);
-  if (plan_inv_) fftwf_destroy_plan((fftwf_plan)plan_inv_);
+  if (plan_fwd_ || plan_inv_) {
+    std::lock_guard<std::mutex> lock(get_fftw_mutex());
+    if (plan_fwd_) fftwf_destroy_plan((fftwf_plan)plan_fwd_);
+    if (plan_inv_) fftwf_destroy_plan((fftwf_plan)plan_inv_);
+  }
   plan_fwd_ = plan_inv_ = nullptr;
 }
 
