@@ -84,6 +84,34 @@ __global__ void kernel_norm_squared_cf32(float* out, const cuFloatComplex* a, st
   }
 }
 
+// Weight update kernel for complex: w[k] += g * conj(corr[k])
+__global__ void kernel_weight_update_cf32(cuFloatComplex* weights,
+                                           const cuFloatComplex* correlation,
+                                           float gain,
+                                           std::size_t filter_len,
+                                           bool conjugate) {
+  std::size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx < filter_len) {
+    cuFloatComplex corr = correlation[idx];
+    if (conjugate) {
+      corr = cuConjf(corr);
+    }
+    cuFloatComplex delta = make_cuFloatComplex(gain * corr.x, gain * corr.y);
+    weights[idx] = cuCaddf(weights[idx], delta);
+  }
+}
+
+// Weight update kernel for real: w[k] += g * corr[k]
+__global__ void kernel_weight_update_f32(float* weights,
+                                          const float* correlation,
+                                          float gain,
+                                          std::size_t filter_len) {
+  std::size_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx < filter_len) {
+    weights[idx] += gain * correlation[idx];
+  }
+}
+
 // ============================================================================
 // Kernel Launch Wrappers
 // ============================================================================
@@ -171,6 +199,61 @@ float cuda_sum_norm_cf32(const void* d_a, std::size_t n) {
   cudaFree(d_norms);
 
   return result;
+}
+
+// ============================================================================
+// Pinned Memory Management
+// ============================================================================
+
+void* cuda_malloc_pinned(std::size_t bytes) {
+  void* ptr = nullptr;
+  CUDA_CHECK(cudaMallocHost(&ptr, bytes));
+  return ptr;
+}
+
+void cuda_free_pinned(void* ptr) {
+  if (ptr) {
+    cudaFreeHost(ptr);
+  }
+}
+
+void cuda_memcpy_h2d_async(void* dst, const void* src, std::size_t bytes, void* stream) {
+  cudaStream_t cuda_stream = static_cast<cudaStream_t>(stream);
+  CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, cuda_stream));
+}
+
+void cuda_memcpy_d2h_async(void* dst, const void* src, std::size_t bytes, void* stream) {
+  cudaStream_t cuda_stream = static_cast<cudaStream_t>(stream);
+  CUDA_CHECK(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToHost, cuda_stream));
+}
+
+// ============================================================================
+// Weight Update Wrappers
+// ============================================================================
+
+void cuda_weight_update_cf32(void* d_weights, const void* d_correlation,
+                              float gain, std::size_t filter_len, bool conjugate) {
+  int blocks = (filter_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+  kernel_weight_update_cf32<<<blocks, BLOCK_SIZE>>>(
+    static_cast<cuFloatComplex*>(d_weights),
+    static_cast<const cuFloatComplex*>(d_correlation),
+    gain,
+    filter_len,
+    conjugate
+  );
+  CUDA_CHECK(cudaGetLastError());
+}
+
+void cuda_weight_update_f32(void* d_weights, const void* d_correlation,
+                             float gain, std::size_t filter_len) {
+  int blocks = (filter_len + BLOCK_SIZE - 1) / BLOCK_SIZE;
+  kernel_weight_update_f32<<<blocks, BLOCK_SIZE>>>(
+    static_cast<float*>(d_weights),
+    static_cast<const float*>(d_correlation),
+    gain,
+    filter_len
+  );
+  CUDA_CHECK(cudaGetLastError());
 }
 
 } // namespace cuda

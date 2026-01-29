@@ -94,6 +94,31 @@ void cuda_memcpy_h2d(void* dst, const void* src, std::size_t bytes);
 // Copy device to host
 void cuda_memcpy_d2h(void* dst, const void* src, std::size_t bytes);
 
+// Allocate pinned (page-locked) host memory for faster transfers
+void* cuda_malloc_pinned(std::size_t bytes);
+
+// Free pinned host memory
+void cuda_free_pinned(void* ptr);
+
+// Async copy host to device (requires pinned memory)
+void cuda_memcpy_h2d_async(void* dst, const void* src, std::size_t bytes, void* stream = nullptr);
+
+// Async copy device to host (requires pinned memory)
+void cuda_memcpy_d2h_async(void* dst, const void* src, std::size_t bytes, void* stream = nullptr);
+
+// ============================================================================
+// CUDA Weight Update Kernels (for GPU-accelerated NLMS)
+// ============================================================================
+
+// GPU weight update: w[k] += g * conj(corr[k]) for complex weights
+// Used for NLMS/BLOCK_NLMS when filter length is large enough to benefit from GPU
+void cuda_weight_update_cf32(void* d_weights, const void* d_correlation,
+                              float gain, std::size_t filter_len, bool conjugate = true);
+
+// GPU weight update for real weights: w[k] += g * corr[k]
+void cuda_weight_update_f32(void* d_weights, const void* d_correlation,
+                             float gain, std::size_t filter_len);
+
 // ============================================================================
 // CUDA Device Info
 // ============================================================================

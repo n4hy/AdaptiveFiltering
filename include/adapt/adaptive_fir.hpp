@@ -111,9 +111,11 @@ private:
   }
 
   // --- sample LMS/NLMS ---
+  // Optimized: replaced modulo with conditional increment for better performance
   void push_sample(const T& xin) {
     xhist_[xhist_pos_] = xin;
-    xhist_pos_ = (xhist_pos_ + 1) % M_;
+    ++xhist_pos_;
+    if (xhist_pos_ >= M_) xhist_pos_ = 0;
   }
 
   // xvec[0] is most recent sample (tap0 multiplies most recent)
@@ -123,11 +125,14 @@ private:
   }
 
   // Version that assumes xvec_out is already sized to M_ (avoids allocation)
+  // Optimized: replaced modulo with conditional decrement for better performance
   void get_xvec_into(std::vector<T>& xvec_out) const {
-    std::size_t idx = (xhist_pos_ + M_ - 1) % M_;
+    // Start at most recent sample (one before current write position)
+    std::size_t idx = (xhist_pos_ == 0) ? M_ - 1 : xhist_pos_ - 1;
     for (std::size_t k = 0; k < M_; ++k) {
       xvec_out[k] = xhist_[idx];
-      idx = (idx + M_ - 1) % M_;
+      // Decrement with wrap-around (branch-free on modern CPUs with cmov)
+      idx = (idx == 0) ? M_ - 1 : idx - 1;
     }
   }
 
@@ -204,8 +209,9 @@ private:
       return hist[idx];
     };
 
+    // Pre-allocate xv to avoid repeated allocations in the loop
+    std::vector<T> xv(M_);
     for (std::size_t n = 0; n < B; ++n) {
-      std::vector<T> xv(M_);
       for (std::size_t k = 0; k < M_; ++k) xv[k] = hist_at((B - 1 - n) + k);
 
       T ce = conj_if_needed(e[n]);

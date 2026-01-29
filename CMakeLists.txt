@@ -26,6 +26,10 @@ option(ADAPT_TARGET_PI4 "Optimize specifically for Raspberry Pi 4 (Cortex-A72)" 
 option(ADAPT_USE_CUDA "Enable NVIDIA CUDA acceleration" OFF)
 set(ADAPT_CUDA_ARCH "75" CACHE STRING "CUDA architecture (e.g., 75 for Turing, 86 for Ampere)")
 
+# OptMathKernels Integration
+option(ADAPT_USE_OPTMATH "Enable OptMathKernels integration for enhanced SIMD/GPU support" OFF)
+set(ADAPT_OPTMATH_PATH "" CACHE PATH "Path to OptMathKernels installation (leave empty for system default)")
+
 # =============================================================================
 # Platform and Architecture Detection
 # =============================================================================
@@ -154,6 +158,40 @@ else()
 endif()
 
 # =============================================================================
+# OptMathKernels Integration
+# =============================================================================
+if(ADAPT_USE_OPTMATH)
+  if(ADAPT_OPTMATH_PATH)
+    # Use specified path
+    set(OptMathKernels_DIR "${ADAPT_OPTMATH_PATH}/lib/cmake/OptMathKernels")
+    find_package(OptMathKernels REQUIRED HINTS ${ADAPT_OPTMATH_PATH})
+  else()
+    # Try system path or local user install
+    find_package(OptMathKernels QUIET)
+    if(NOT OptMathKernels_FOUND)
+      # Try common local installation paths
+      find_package(OptMathKernels QUIET
+        HINTS
+          "$ENV{HOME}/OptimizedKernelsForRaspberryPi5_NvidiaCUDA/build"
+          "/usr/local/lib/cmake/OptMathKernels"
+      )
+    endif()
+  endif()
+
+  if(OptMathKernels_FOUND)
+    message(STATUS "OptMathKernels: FOUND")
+    set(ADAPT_HAS_OPTMATH ON)
+  else()
+    message(WARNING "OptMathKernels requested but not found. Integration disabled.")
+    message(STATUS "  Set ADAPT_OPTMATH_PATH to the OptMathKernels install directory")
+    message(STATUS "  or install OptMathKernels system-wide")
+    set(ADAPT_HAS_OPTMATH OFF)
+  endif()
+else()
+  set(ADAPT_HAS_OPTMATH OFF)
+endif()
+
+# =============================================================================
 # CUDA Support
 # =============================================================================
 if(ADAPT_USE_CUDA)
@@ -220,6 +258,19 @@ if(ADAPT_HAS_CUDA)
       CUDA::cudart
   )
   target_compile_definitions(adapt_filters PUBLIC ADAPT_HAVE_CUDA=1)
+endif()
+
+# Link OptMathKernels if enabled
+if(ADAPT_HAS_OPTMATH)
+  target_link_libraries(adapt_filters
+    PUBLIC
+      OptMathKernels::OptMathKernels
+  )
+  target_compile_definitions(adapt_filters PUBLIC ADAPT_USE_OPTMATH=1)
+  # Also enable OptMath's CUDA if both are available
+  if(ADAPT_HAS_CUDA)
+    target_compile_definitions(adapt_filters PUBLIC OPTMATH_USE_CUDA=1)
+  endif()
 endif()
 
 # Compile options
@@ -330,6 +381,7 @@ message(STATUS "")
 message(STATUS "  Acceleration:")
 message(STATUS "    CUDA:          ${ADAPT_HAS_CUDA}")
 message(STATUS "    FFTW Threads:  ${ADAPT_HAS_FFTW_THREADS}")
+message(STATUS "    OptMathKernels: ${ADAPT_HAS_OPTMATH}")
 message(STATUS "")
 message(STATUS "  Build Options:")
 message(STATUS "    Tests:         ${ADAPT_FILTERS_BUILD_TESTS}")

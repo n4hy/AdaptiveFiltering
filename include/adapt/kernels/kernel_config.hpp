@@ -20,6 +20,13 @@ namespace kernels {
   #define ADAPT_HAVE_AVX512 0
 #endif
 
+// Additional AVX-512 variants (for future use)
+#if defined(__AVX512VL__)
+  #define ADAPT_HAVE_AVX512VL 1
+#else
+  #define ADAPT_HAVE_AVX512VL 0
+#endif
+
 #if defined(__ARM_NEON) || defined(__aarch64__)
   #define ADAPT_HAVE_NEON 1
 #else

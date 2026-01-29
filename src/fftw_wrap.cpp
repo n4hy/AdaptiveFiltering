@@ -2,6 +2,8 @@
 #include <fftw3.h>
 #include <stdexcept>
 #include <mutex>
+#include <cstdlib>
+#include <string>
 
 namespace adapt {
 
@@ -13,14 +15,52 @@ namespace {
     return mtx;
   }
 
+  // Get wisdom file path (in user's home directory)
+  std::string get_wisdom_path() {
+    const char* home = std::getenv("HOME");
+    if (home) {
+      return std::string(home) + "/.adapt_fftw_wisdom";
+    }
+    // Fallback to current directory if HOME not set
+    return ".adapt_fftw_wisdom";
+  }
+
+  // Track whether wisdom has been loaded (to avoid repeated file I/O)
+  bool& wisdom_loaded() {
+    static bool loaded = false;
+    return loaded;
+  }
+
+  // Import wisdom from file (called once at startup)
+  void import_wisdom() {
+    if (wisdom_loaded()) return;
+
+    std::string path = get_wisdom_path();
+    // fftwf_import_wisdom_from_filename returns 0 on failure, non-zero on success
+    // It's OK if the file doesn't exist - just means no cached wisdom
+    fftwf_import_wisdom_from_filename(path.c_str());
+    wisdom_loaded() = true;
+  }
+
+  // Export wisdom to file (called at shutdown)
+  void export_wisdom() {
+    if (!wisdom_loaded()) return;
+
+    std::string path = get_wisdom_path();
+    // Export accumulated wisdom for future runs
+    fftwf_export_wisdom_to_filename(path.c_str());
+  }
+
 #ifdef ADAPT_HAVE_FFTW_THREADS
   // One-time initialization to enable thread-safe execution (not planning)
   // Requires linking with fftw3f_threads
   struct FFTWThreadInit {
     FFTWThreadInit() {
       fftwf_init_threads();
+      import_wisdom();  // Load wisdom on startup
     }
     ~FFTWThreadInit() {
+      export_wisdom();  // Save wisdom on shutdown
       fftwf_cleanup_threads();
     }
   };
@@ -33,8 +73,18 @@ namespace {
   // No FFTW threads library available - mutex protection alone is sufficient
   // for thread-safe planning, but concurrent FFT execution on different data
   // is still safe with the same plan.
+  struct FFTWInit {
+    FFTWInit() {
+      import_wisdom();  // Load wisdom on startup
+    }
+    ~FFTWInit() {
+      export_wisdom();  // Save wisdom on shutdown
+    }
+  };
+
   void ensure_fftw_threads() {
-    // No-op when FFTW threads not available
+    static FFTWInit init;
+    (void)init;
   }
 #endif
 }
