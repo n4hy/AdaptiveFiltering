@@ -8,7 +8,7 @@ This repository implements **single-precision** adaptive FIR filters for **real*
 - **Signal Types:** Real (`float`) and complex (`std::complex<float>`)
 - **FFT Acceleration:** Automatic overlap-save convolution for filters > 32 taps via FFTW3
 - **SIMD Optimization:** AVX2+FMA and AVX-512 (x86_64), ARM NEON (Raspberry Pi 4/5)
-- **OptMathKernels Integration:** Enhanced NEON kernels via [OptMathKernels](https://github.com/user/OptimizedKernelsForRaspberryPi5_NvidiaCUDA)
+- **OptMathKernels Integration:** Enhanced NEON kernels via [OptMathKernels](https://github.com/n4hy/OptimizedKernelsForRaspberryPi5_NvidiaCUDA)
 - **GPU Acceleration:** Optional NVIDIA CUDA support via cuFFT
 - **FFTW Wisdom Caching:** Persistent FFT plan optimization in `~/.adapt_fftw_wisdom`
 - **Parameter Validation:** Runtime checks on all configuration parameters
