@@ -197,9 +197,6 @@ inline void mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n) {
     float32x2_t im = vmla_f32(vmul_f32(ar, bi), ai, br);  // ar*bi + ai*br
 
     // Interleave back
-    float32x2x2_t result;
-    result.val[0] = re;
-    result.val[1] = im;
     float32x4_t vout = vcombine_f32(vzip_f32(re, im).val[0], vzip_f32(re, im).val[1]);
     vst1q_f32(pout + i * 2, vout);
   }

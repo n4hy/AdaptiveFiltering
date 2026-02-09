@@ -302,26 +302,38 @@ target_include_directories(adapt_filters
 enable_testing()
 
 if(ADAPT_FILTERS_BUILD_TESTS)
-  add_executable(test_lms_system_id tests/test_lms_system_id.cpp)
-  target_link_libraries(test_lms_system_id PRIVATE adapt_filters)
-  add_test(NAME test_lms_system_id COMMAND test_lms_system_id)
+  # Helper macro for test registration
+  macro(adapt_add_test name)
+    add_executable(${name} tests/${name}.cpp)
+    target_link_libraries(${name} PRIVATE adapt_filters)
+    add_test(NAME ${name} COMMAND ${name})
+  endmacro()
 
-  add_executable(test_nlms_scale_invariance tests/test_nlms_scale_invariance.cpp)
-  target_link_libraries(test_nlms_scale_invariance PRIVATE adapt_filters)
-  add_test(NAME test_nlms_scale_invariance COMMAND test_nlms_scale_invariance)
+  # Original tests
+  adapt_add_test(test_lms_system_id)
+  adapt_add_test(test_nlms_scale_invariance)
+  adapt_add_test(test_block_fft_matches_direct)
+  adapt_add_test(test_block_nlms_complex_converges)
+  adapt_add_test(test_simd_kernels)
 
-  add_executable(test_block_fft_matches_direct tests/test_block_fft_matches_direct.cpp)
-  target_link_libraries(test_block_fft_matches_direct PRIVATE adapt_filters)
-  add_test(NAME test_block_fft_matches_direct COMMAND test_block_fft_matches_direct)
-
-  add_executable(test_block_nlms_complex_converges tests/test_block_nlms_complex_converges.cpp)
-  target_link_libraries(test_block_nlms_complex_converges PRIVATE adapt_filters)
-  add_test(NAME test_block_nlms_complex_converges COMMAND test_block_nlms_complex_converges)
-
-  # SIMD kernel tests
-  add_executable(test_simd_kernels tests/test_simd_kernels.cpp)
-  target_link_libraries(test_simd_kernels PRIVATE adapt_filters)
-  add_test(NAME test_simd_kernels COMMAND test_simd_kernels)
+  # Comprehensive test suite
+  adapt_add_test(test_param_validation)
+  adapt_add_test(test_edge_cases)
+  adapt_add_test(test_all_algorithms_float)
+  adapt_add_test(test_all_algorithms_complex)
+  adapt_add_test(test_large_filters)
+  adapt_add_test(test_weight_management)
+  adapt_add_test(test_streaming_consistency)
+  adapt_add_test(test_numerical_stability)
+  adapt_add_test(test_convergence_rate)
+  adapt_add_test(test_fft_path_correctness)
+  adapt_add_test(test_noise_cancellation)
+  adapt_add_test(test_smooth_fft)
+  adapt_add_test(test_fftw_wrap)
+  adapt_add_test(test_kernel_consistency)
+  adapt_add_test(test_lms_complex)
+  adapt_add_test(test_span)
+  adapt_add_test(test_traits)
 endif()
 
 # =============================================================================

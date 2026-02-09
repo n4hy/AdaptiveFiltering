@@ -32,12 +32,15 @@ inline float dot_product_f32(const float* a, const float* b, std::size_t n) {
 }
 
 inline void fmac_f32(float* out, float scale, const float* a, std::size_t n) {
-  // OptMath doesn't have direct fmac, so we use mul + add
-  // Create temp buffer and add
-  for (std::size_t i = 0; i < n; ++i) {
-    out[i] += scale * a[i];
-  }
-  // Note: For optimal performance, consider adding neon_fmac_f32 to OptMathKernels
+  // Use OptMath NEON mul + add: out += scale * a
+  // Allocate thread-local temp to hold scale * a
+  thread_local std::vector<float> tmp;
+  tmp.resize(n);
+  // Broadcast scale and multiply
+  thread_local std::vector<float> scale_vec;
+  scale_vec.assign(n, scale);
+  optmath::neon::neon_mul_f32(tmp.data(), scale_vec.data(), a, n);
+  optmath::neon::neon_add_f32(out, out, tmp.data(), n);
 }
 
 inline float sum_squares_f32(const float* a, std::size_t n) {
@@ -132,19 +135,40 @@ inline void conj_mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n
 }
 
 inline void scale_inplace_cf32(cf32* a, float scale, std::size_t n) {
-  // Scale complex array in place
+  // Scale complex array in place using OptMath NEON
+  // Treat as 2*n floats (interleaved re/im)
   float* pa = reinterpret_cast<float*>(a);
-  // Use NEON mul for scaling both real and imaginary parts
-  for (std::size_t i = 0; i < n * 2; ++i) {
-    pa[i] *= scale;
-  }
+  const std::size_t total = n * 2;
+  thread_local std::vector<float> scale_vec;
+  scale_vec.assign(total, scale);
+  optmath::neon::neon_mul_f32(pa, pa, scale_vec.data(), total);
 }
 
 inline void fmac_cf32(cf32* out, cf32 scale, const cf32* a, std::size_t n) {
   // Complex fused multiply-add: out += scale * a
-  for (std::size_t i = 0; i < n; ++i) {
-    out[i] += scale * a[i];
+  // Use OptMath interleaved complex multiply + add
+  if (n < 16) {
+    // Scalar for very small arrays (conversion overhead not worth it)
+    for (std::size_t i = 0; i < n; ++i) {
+      out[i] += scale * a[i];
+    }
+    return;
   }
+  // Broadcast scale to n-element array, then complex mul + add
+  thread_local std::vector<cf32> scale_arr, prod;
+  scale_arr.assign(n, scale);
+  prod.resize(n);
+  optmath::neon::neon_complex_mul_interleaved_f32(
+    reinterpret_cast<float*>(prod.data()),
+    reinterpret_cast<const float*>(scale_arr.data()),
+    reinterpret_cast<const float*>(a),
+    n);
+  // Add prod to out using float-level NEON add (2*n floats)
+  optmath::neon::neon_add_f32(
+    reinterpret_cast<float*>(out),
+    reinterpret_cast<const float*>(out),
+    reinterpret_cast<const float*>(prod.data()),
+    n * 2);
 }
 
 #endif // ARM NEON
