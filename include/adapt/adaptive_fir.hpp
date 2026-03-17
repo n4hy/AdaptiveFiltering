@@ -34,6 +34,9 @@ public:
   AdaptiveFIR(std::size_t filter_len, Algorithm alg, Params p = {})
   : M_(filter_len), alg_(alg), p_(p) {
     if (M_ == 0) throw std::runtime_error("filter_len must be > 0");
+    if (p_.mu < 0.0f) throw std::runtime_error("mu must be >= 0");
+    if (p_.eps <= 0.0f) throw std::runtime_error("eps must be > 0");
+    if (p_.max_nfft == 0) throw std::runtime_error("max_nfft must be > 0");
     w_.assign(M_, T{});
     xhist_.assign(M_, T{});
     xhist_pos_ = 0;
@@ -48,8 +51,14 @@ public:
   // Parameter accessors
   float mu() const { return p_.mu; }
   float eps() const { return p_.eps; }
-  void set_mu(float mu) { p_.mu = mu; }
-  void set_eps(float eps) { p_.eps = eps; }
+  void set_mu(float mu) {
+    if (mu < 0.0f) throw std::runtime_error("mu must be >= 0");
+    p_.mu = mu;
+  }
+  void set_eps(float eps) {
+    if (eps <= 0.0f) throw std::runtime_error("eps must be > 0");
+    p_.eps = eps;
+  }
 
   void set_weights(const std::vector<T>& w) {
     if (w.size() != M_) throw std::runtime_error("weight size mismatch");
@@ -58,9 +67,13 @@ public:
   }
 
   void reset_state() {
+    std::fill(w_.begin(), w_.end(), T{});
     std::fill(xhist_.begin(), xhist_.end(), T{});
     xhist_pos_ = 0;
-    if (fft_enabled_) std::fill(x_olap_.begin(), x_olap_.end(), T{});
+    if (fft_enabled_) {
+      std::fill(x_olap_.begin(), x_olap_.end(), T{});
+      sync_W_from_w();
+    }
   }
 
   // Unified process: x and d must have same length. y_out optional.
@@ -184,52 +197,88 @@ private:
   }
 
   // --- time-domain block LMS / block NLMS (M <= 32) ---
+  // Use a fixed block size similar to FFT path for consistent convergence
+  static constexpr std::size_t TIME_BLOCK_SIZE = 64;
+
   void process_block_time(Span<const T> x, Span<const T> d, Span<T> y_out) {
+    std::size_t idx = 0;
+    while (idx < x.size()) {
+      const std::size_t remain = x.size() - idx;
+      const std::size_t B = std::min(TIME_BLOCK_SIZE, remain);
+
+      process_block_time_chunk(
+        Span<const T>(x.data() + idx, B),
+        Span<const T>(d.data() + idx, B),
+        y_out.empty() ? Span<T>() : Span<T>(y_out.data() + idx, B)
+      );
+
+      idx += B;
+    }
+  }
+
+  void process_block_time_chunk(Span<const T> x, Span<const T> d, Span<T> y_out) {
     const std::size_t B = x.size();
-    std::vector<T> xvec;
     std::vector<T> e(B);
 
-    for (std::size_t n = 0; n < B; ++n) {
-      push_sample(x[n]);
-      get_xvec(xvec);
-      T y = dot_wH_x(xvec);
-      e[n] = d[n] - y;
-      if (!y_out.empty()) y_out[n] = y;
-    }
+    // Build extended history: [old_hist (M-1 samples), new_block (B samples)]
+    std::vector<T> ext_hist;
+    ext_hist.reserve(M_ - 1 + B);
 
-    std::vector<T> grad(M_, T{});
-    float energy = p_.eps;
-
-    // Snapshot the circular buffer after the block and index backward deterministically.
-    std::vector<T> hist = xhist_;
-    std::size_t pos = xhist_pos_;
-
-    auto hist_at = [&](std::size_t back) -> T {
-      std::size_t idx = (pos + M_ - 1 - (back % M_)) % M_;
-      return hist[idx];
-    };
-
-    // Pre-allocate xv to avoid repeated allocations in the loop
-    std::vector<T> xv(M_);
-    for (std::size_t n = 0; n < B; ++n) {
-      for (std::size_t k = 0; k < M_; ++k) xv[k] = hist_at((B - 1 - n) + k);
-
-      // Use SIMD kernels for gradient accumulation and energy computation
-      T ce = conj_if_needed(e[n]);
-      if constexpr (is_complex_v<T>) {
-        kernels::fmac_cf32(grad.data(), ce, xv.data(), M_);
-        energy += kernels::sum_norm_cf32(xv.data(), M_);
-      } else {
-        kernels::fmac_f32(grad.data(), ce, xv.data(), M_);
-        energy += kernels::sum_squares_f32(xv.data(), M_);
+    // Copy the M-1 most recent samples from circular buffer
+    {
+      std::size_t pos = (xhist_pos_ + 1) % M_;
+      for (std::size_t i = 0; i < M_ - 1; ++i) {
+        ext_hist.push_back(xhist_[pos]);
+        pos = (pos + 1) % M_;
       }
     }
 
-    float denom = 1.0f;
+    // Append the new block
+    for (std::size_t i = 0; i < B; ++i) {
+      ext_hist.push_back(x[i]);
+    }
+
+    // Process samples and compute errors
+    std::vector<T> xvec(M_);
+    for (std::size_t n = 0; n < B; ++n) {
+      std::size_t base = (M_ - 1) + n;
+      for (std::size_t k = 0; k < M_; ++k) {
+        xvec[k] = ext_hist[base - k];
+      }
+
+      T y = dot_wH_x(xvec);
+      e[n] = d[n] - y;
+      if (!y_out.empty()) y_out[n] = y;
+
+      push_sample(x[n]);
+    }
+
+    // Compute gradient and energy
+    std::vector<T> grad(M_, T{});
+    float energy = p_.eps;
+
+    for (std::size_t n = 0; n < B; ++n) {
+      std::size_t base = (M_ - 1) + n;
+      for (std::size_t k = 0; k < M_; ++k) {
+        xvec[k] = ext_hist[base - k];
+      }
+
+      T ce = conj_if_needed(e[n]);
+      if constexpr (is_complex_v<T>) {
+        kernels::fmac_cf32(grad.data(), ce, xvec.data(), M_);
+        energy += kernels::sum_norm_cf32(xvec.data(), M_);
+      } else {
+        kernels::fmac_f32(grad.data(), ce, xvec.data(), M_);
+        energy += kernels::sum_squares_f32(xvec.data(), M_);
+      }
+    }
+
+    // Normalize by block size for proper convergence
+    float denom = static_cast<float>(B);
     if (alg_ == Algorithm::BLOCK_NLMS) denom = energy;
     float g = p_.mu / denom;
 
-    // Use SIMD for final weight update: w += g * grad
+    // Update weights
     if constexpr (is_complex_v<T>) {
       kernels::fmac_cf32(w_.data(), T{g, 0.0f}, grad.data(), M_);
     } else {
