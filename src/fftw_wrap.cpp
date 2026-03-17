@@ -99,8 +99,18 @@ FFTWPlanC::FFTWPlanC(std::size_t nfft) : nfft_(nfft) {
   fftwf_complex* buf = (fftwf_complex*)fftwf_malloc(sizeof(fftwf_complex) * nfft_);
   if (!buf) throw std::runtime_error("fftwf_malloc failed");
 
-  plan_fwd_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_FORWARD, FFTW_MEASURE);
-  plan_inv_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_BACKWARD, FFTW_MEASURE);
+  // Try WISDOM_ONLY first (instant if wisdom exists for this size)
+  plan_fwd_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_FORWARD, FFTW_WISDOM_ONLY);
+  plan_inv_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_BACKWARD, FFTW_WISDOM_ONLY);
+
+  // If wisdom doesn't exist, use PATIENT for better long-term performance
+  // (wisdom is persisted, so this cost is amortized over all future runs)
+  if (!plan_fwd_) {
+    plan_fwd_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_FORWARD, FFTW_PATIENT);
+  }
+  if (!plan_inv_) {
+    plan_inv_ = fftwf_plan_dft_1d((int)nfft_, buf, buf, FFTW_BACKWARD, FFTW_PATIENT);
+  }
 
   fftwf_free(buf);
 

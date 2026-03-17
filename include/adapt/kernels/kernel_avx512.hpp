@@ -96,8 +96,8 @@ inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
   const float* pa = reinterpret_cast<const float*>(a);
   const float* pb = reinterpret_cast<const float*>(b);
 
-  __m512 acc_re = _mm512_setzero_ps();
-  __m512 acc_im = _mm512_setzero_ps();
+  // Accumulator for interleaved [re, im, re, im, ...]
+  __m512 acc = _mm512_setzero_ps();
 
   // Sign mask for conjugate: negate imaginary parts of 'a'
   const __m512 conj_mask = _mm512_set_ps(
@@ -111,29 +111,33 @@ inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
     __m512 va = _mm512_loadu_ps(pa + i * 2);
     __m512 vb = _mm512_loadu_ps(pb + i * 2);
 
-    // Conjugate a
+    // Conjugate a: negate imaginary parts
     __m512 va_conj = _mm512_mul_ps(va, conj_mask);
 
-    // Complex multiply using addsub pattern
-    __m512 ar = _mm512_moveldup_ps(va_conj);
-    __m512 ai = _mm512_movehdup_ps(va_conj);
+    // Complex multiply: conj(a) * b
+    // va_conj = [ar0, -ai0, ar1, -ai1, ...]
+    // Result: (ar + j*(-ai)) * (br + j*bi) = (ar*br + ai*bi) + j*(ar*bi - ai*br)
+    __m512 ar = _mm512_moveldup_ps(va_conj);  // [ar, ar, ar, ar, ...]
+    __m512 ai = _mm512_movehdup_ps(va_conj);  // [-ai, -ai, -ai, -ai, ...]
 
-    __m512 t1 = _mm512_mul_ps(ar, vb);
-    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);
-    __m512 t2 = _mm512_mul_ps(ai, vb_swap);
+    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);  // [bi, br, bi, br, ...]
+    __m512 t2 = _mm512_mul_ps(ai, vb_swap);        // [-ai*bi, -ai*br, ...]
 
-    // addsub: [ar*br+ai*bi, ar*bi-ai*br, ...]
+    // fmaddsub: even positions subtract, odd positions add
+    // prod[even] = ar*br - (-ai*bi) = ar*br + ai*bi (real part)
+    // prod[odd]  = ar*bi + (-ai*br) = ar*bi - ai*br (imag part)
     __m512 prod = _mm512_fmaddsub_ps(ar, vb, t2);
 
-    // Accumulate real (even indices) and imaginary (odd indices)
-    // Use shuffle to separate and accumulate
-    acc_re = _mm512_add_ps(acc_re, _mm512_maskz_compress_ps(0x5555, prod));
-    acc_im = _mm512_add_ps(acc_im, _mm512_maskz_compress_ps(0xAAAA, prod));
+    acc = _mm512_add_ps(acc, prod);
   }
 
-  // Horizontal sums
-  float re = _mm512_reduce_add_ps(acc_re);
-  float im = _mm512_reduce_add_ps(acc_im);
+  // Separate real (even indices) and imaginary (odd indices) using masks
+  // maskz_mov zeros out masked elements, then reduce_add sums all 16
+  const __mmask16 mask_re = 0x5555;  // bits 0,2,4,6,8,10,12,14 (even indices)
+  const __mmask16 mask_im = 0xAAAA;  // bits 1,3,5,7,9,11,13,15 (odd indices)
+
+  float re = _mm512_reduce_add_ps(_mm512_maskz_mov_ps(mask_re, acc));
+  float im = _mm512_reduce_add_ps(_mm512_maskz_mov_ps(mask_im, acc));
 
   // Handle remaining elements
   for (; i < n; ++i) {
@@ -182,14 +186,16 @@ inline void mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n) {
     __m512 va = _mm512_loadu_ps(pa + i * 2);
     __m512 vb = _mm512_loadu_ps(pb + i * 2);
 
-    // Complex multiply
-    __m512 ar = _mm512_moveldup_ps(va);
-    __m512 ai = _mm512_movehdup_ps(va);
+    // Complex multiply: (ar + j*ai) * (br + j*bi) = (ar*br - ai*bi) + j*(ar*bi + ai*br)
+    __m512 ar = _mm512_moveldup_ps(va);  // [ar, ar, ar, ar, ...]
+    __m512 ai = _mm512_movehdup_ps(va);  // [ai, ai, ai, ai, ...]
 
-    __m512 t1 = _mm512_mul_ps(ar, vb);
-    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);
-    __m512 t2 = _mm512_mul_ps(ai, vb_swap);
+    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);  // [bi, br, bi, br, ...]
+    __m512 t2 = _mm512_mul_ps(ai, vb_swap);        // [ai*bi, ai*br, ...]
 
+    // fmaddsub: even subtract, odd add
+    // res[even] = ar*br - ai*bi (real)
+    // res[odd]  = ar*bi + ai*br (imag)
     __m512 res = _mm512_fmaddsub_ps(ar, vb, t2);
     _mm512_storeu_ps(pout + i * 2, res);
   }
@@ -205,7 +211,7 @@ inline void conj_mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n
   const float* pa = reinterpret_cast<const float*>(a);
   const float* pb = reinterpret_cast<const float*>(b);
 
-  // Sign mask for conjugate
+  // Sign mask for conjugate: negate imaginary parts
   const __m512 conj_mask = _mm512_set_ps(
     -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f,
     -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f);
@@ -217,17 +223,17 @@ inline void conj_mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n
     __m512 va = _mm512_loadu_ps(pa + i * 2);
     __m512 vb = _mm512_loadu_ps(pb + i * 2);
 
-    // Conjugate a
+    // Conjugate a: negate imaginary parts
     __m512 va_conj = _mm512_mul_ps(va, conj_mask);
 
-    // Complex multiply
-    __m512 ar = _mm512_moveldup_ps(va_conj);
-    __m512 ai = _mm512_movehdup_ps(va_conj);
+    // Complex multiply: conj(a) * b
+    __m512 ar = _mm512_moveldup_ps(va_conj);  // [ar, ar, ...]
+    __m512 ai = _mm512_movehdup_ps(va_conj);  // [-ai, -ai, ...]
 
-    __m512 t1 = _mm512_mul_ps(ar, vb);
-    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);
-    __m512 t2 = _mm512_mul_ps(ai, vb_swap);
+    __m512 vb_swap = _mm512_permute_ps(vb, 0xB1);  // [bi, br, ...]
+    __m512 t2 = _mm512_mul_ps(ai, vb_swap);        // [-ai*bi, -ai*br, ...]
 
+    // fmaddsub: res[even] = ar*br - (-ai*bi), res[odd] = ar*bi + (-ai*br)
     __m512 res = _mm512_fmaddsub_ps(ar, vb, t2);
     _mm512_storeu_ps(pout + i * 2, res);
   }
@@ -261,6 +267,10 @@ inline void fmac_cf32(cf32* out, cf32 scale, const cf32* a, std::size_t n) {
   float* pout = reinterpret_cast<float*>(out);
   const float* pa = reinterpret_cast<const float*>(a);
 
+  // Broadcast scale components (hoist outside loop)
+  __m512 sr = _mm512_set1_ps(scale.real());
+  __m512 si = _mm512_set1_ps(scale.imag());
+
   std::size_t i = 0;
   const std::size_t simd_end = n & ~7ULL;
 
@@ -268,14 +278,12 @@ inline void fmac_cf32(cf32* out, cf32 scale, const cf32* a, std::size_t n) {
     __m512 va = _mm512_loadu_ps(pa + i * 2);
     __m512 vout = _mm512_loadu_ps(pout + i * 2);
 
-    // Complex multiply scale * a using standard pattern
-    __m512 sr = _mm512_set1_ps(scale.real());
-    __m512 si = _mm512_set1_ps(scale.imag());
+    // Complex multiply: scale * a = (sr + j*si) * (ar + j*ai)
+    // = (sr*ar - si*ai) + j*(sr*ai + si*ar)
+    __m512 va_swap = _mm512_permute_ps(va, 0xB1);  // [ai, ar, ai, ar, ...]
+    __m512 t2 = _mm512_mul_ps(si, va_swap);        // [si*ai, si*ar, ...]
 
-    __m512 t1 = _mm512_mul_ps(sr, va);
-    __m512 va_swap = _mm512_permute_ps(va, 0xB1);
-    __m512 t2 = _mm512_mul_ps(si, va_swap);
-
+    // fmaddsub: res[even] = sr*ar - si*ai, res[odd] = sr*ai + si*ar
     __m512 res = _mm512_fmaddsub_ps(sr, va, t2);
 
     vout = _mm512_add_ps(vout, res);

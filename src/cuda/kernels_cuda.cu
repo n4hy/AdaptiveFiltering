@@ -160,10 +160,31 @@ void cuda_fmac_cf32(void* d_out, std::complex<float> scale, const void* d_a, std
   CUDA_CHECK(cudaGetLastError());
 }
 
+// RAII wrapper for CUDA device memory to prevent leaks on exception
+struct CudaDevicePtr {
+  void* ptr = nullptr;
+  CudaDevicePtr() = default;
+  explicit CudaDevicePtr(std::size_t bytes) {
+    if (bytes > 0) {
+      CUDA_CHECK(cudaMalloc(&ptr, bytes));
+    }
+  }
+  ~CudaDevicePtr() { if (ptr) cudaFree(ptr); }
+  CudaDevicePtr(const CudaDevicePtr&) = delete;
+  CudaDevicePtr& operator=(const CudaDevicePtr&) = delete;
+  CudaDevicePtr(CudaDevicePtr&& o) noexcept : ptr(o.ptr) { o.ptr = nullptr; }
+  CudaDevicePtr& operator=(CudaDevicePtr&& o) noexcept {
+    if (this != &o) { if (ptr) cudaFree(ptr); ptr = o.ptr; o.ptr = nullptr; }
+    return *this;
+  }
+  template<typename T> T* as() { return static_cast<T*>(ptr); }
+  template<typename T> const T* as() const { return static_cast<const T*>(ptr); }
+};
+
 float cuda_sum_norm_cf32(const void* d_a, std::size_t n) {
-  // Allocate temporary buffer for norm squared values
-  float* d_norms = nullptr;
-  CUDA_CHECK(cudaMalloc(&d_norms, sizeof(float) * n));
+  // Use RAII wrappers to ensure cleanup on exception
+  CudaDevicePtr d_norms_ptr(sizeof(float) * n);
+  float* d_norms = d_norms_ptr.as<float>();
 
   // Compute norm squared for each element
   int blocks = (n + BLOCK_SIZE - 1) / BLOCK_SIZE;
@@ -175,29 +196,26 @@ float cuda_sum_norm_cf32(const void* d_a, std::size_t n) {
   CUDA_CHECK(cudaGetLastError());
 
   // Use CUB for efficient parallel reduction
-  void* d_temp = nullptr;
+  CudaDevicePtr d_sum_ptr(sizeof(float));
+  float* d_sum = d_sum_ptr.as<float>();
+
+  // Get temp storage size (first call with nullptr)
+  void* d_temp_raw = nullptr;
   std::size_t temp_bytes = 0;
-  float* d_sum = nullptr;
+  cub::DeviceReduce::Sum(d_temp_raw, temp_bytes, d_norms, d_sum, n);
 
-  CUDA_CHECK(cudaMalloc(&d_sum, sizeof(float)));
-
-  // Get temp storage size
-  cub::DeviceReduce::Sum(d_temp, temp_bytes, d_norms, d_sum, n);
-  CUDA_CHECK(cudaMalloc(&d_temp, temp_bytes));
+  // Allocate temp storage
+  CudaDevicePtr d_temp_ptr(temp_bytes);
 
   // Run reduction
-  cub::DeviceReduce::Sum(d_temp, temp_bytes, d_norms, d_sum, n);
+  cub::DeviceReduce::Sum(d_temp_ptr.ptr, temp_bytes, d_norms, d_sum, n);
   CUDA_CHECK(cudaGetLastError());
 
   // Copy result back to host
   float result;
   CUDA_CHECK(cudaMemcpy(&result, d_sum, sizeof(float), cudaMemcpyDeviceToHost));
 
-  // Cleanup
-  cudaFree(d_temp);
-  cudaFree(d_sum);
-  cudaFree(d_norms);
-
+  // RAII handles cleanup automatically
   return result;
 }
 

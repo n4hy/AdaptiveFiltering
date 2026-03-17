@@ -97,8 +97,9 @@ using cf32 = std::complex<float>;
 
 // Complex dot product: sum(conj(a[i]) * b[i])
 inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
-  float32x4_t acc_re = vdupq_n_f32(0.0f);
-  float32x4_t acc_im = vdupq_n_f32(0.0f);
+  // Use 2-wide accumulators (more efficient than 4-wide with only 2 lanes used)
+  float32x2_t acc_re = vdup_n_f32(0.0f);
+  float32x2_t acc_im = vdup_n_f32(0.0f);
 
   const float* pa = reinterpret_cast<const float*>(a);
   const float* pb = reinterpret_cast<const float*>(b);
@@ -124,14 +125,14 @@ inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
     float32x2_t re = vmla_f32(vmul_f32(ar, br), ai, bi);  // ar*br + ai*bi
     float32x2_t im = vmls_f32(vmul_f32(ar, bi), ai, br);  // ar*bi - ai*br
 
-    // Accumulate into 4-wide vectors (using low half)
-    acc_re = vcombine_f32(vadd_f32(vget_low_f32(acc_re), re), vget_high_f32(acc_re));
-    acc_im = vcombine_f32(vadd_f32(vget_low_f32(acc_im), im), vget_high_f32(acc_im));
+    // Accumulate directly into 2-wide accumulators
+    acc_re = vadd_f32(acc_re, re);
+    acc_im = vadd_f32(acc_im, im);
   }
 
-  // Horizontal sum
-  float32x2_t sum_re = vpadd_f32(vget_low_f32(acc_re), vget_low_f32(acc_re));
-  float32x2_t sum_im = vpadd_f32(vget_low_f32(acc_im), vget_low_f32(acc_im));
+  // Horizontal sum: pairwise add then extract
+  float32x2_t sum_re = vpadd_f32(acc_re, acc_re);
+  float32x2_t sum_im = vpadd_f32(acc_im, acc_im);
   float re = vget_lane_f32(sum_re, 0);
   float im = vget_lane_f32(sum_im, 0);
 

@@ -59,9 +59,12 @@ struct CPUFeatures {
       f.fma = (ecx & (1 << 12)) != 0;  // FMA
     }
 
-    // Check for AVX-512F (function 7, subfunction 0)
+    // Check for AVX-512F and AVX-512DQ (function 7, subfunction 0)
+    // Both are required for our AVX-512 kernels
     if (__get_cpuid_count(7, 0, &eax, &ebx, &ecx, &edx)) {
-      f.avx512 = (ebx & (1 << 16)) != 0;  // AVX-512F
+      bool avx512f = (ebx & (1 << 16)) != 0;   // AVX-512F
+      bool avx512dq = (ebx & (1 << 17)) != 0;  // AVX-512DQ
+      f.avx512 = avx512f && avx512dq;
     }
 
     return f;

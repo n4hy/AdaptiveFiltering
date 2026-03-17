@@ -21,15 +21,9 @@ enum class Algorithm {
 };
 
 struct Params {
-  float mu = 0.01f;     // step size (must be > 0 for convergence)
-  float eps = 1e-6f;    // regularization (must be > 0 for NLMS stability)
+  float mu = 0.01f;     // step size
+  float eps = 1e-6f;    // regularization
   std::size_t max_nfft = 1u << 16; // safety cap (default 65536)
-
-  void validate() const {
-    if (mu < 0.0f) throw std::runtime_error("mu must be >= 0");
-    if (eps <= 0.0f) throw std::runtime_error("eps must be > 0");
-    if (max_nfft == 0) throw std::runtime_error("max_nfft must be > 0");
-  }
 };
 
 template <typename T>
@@ -40,11 +34,9 @@ public:
   AdaptiveFIR(std::size_t filter_len, Algorithm alg, Params p = {})
   : M_(filter_len), alg_(alg), p_(p) {
     if (M_ == 0) throw std::runtime_error("filter_len must be > 0");
-    p_.validate();
     w_.assign(M_, T{});
     xhist_.assign(M_, T{});
     xhist_pos_ = 0;
-    xvec_buf_.resize(M_);
 
     if (is_block_alg() && M_ > 32) init_fft_path();
   }
@@ -56,14 +48,8 @@ public:
   // Parameter accessors
   float mu() const { return p_.mu; }
   float eps() const { return p_.eps; }
-  void set_mu(float mu) {
-    if (mu < 0.0f) throw std::runtime_error("mu must be >= 0");
-    p_.mu = mu;
-  }
-  void set_eps(float eps) {
-    if (eps <= 0.0f) throw std::runtime_error("eps must be > 0");
-    p_.eps = eps;
-  }
+  void set_mu(float mu) { p_.mu = mu; }
+  void set_eps(float eps) { p_.eps = eps; }
 
   void set_weights(const std::vector<T>& w) {
     if (w.size() != M_) throw std::runtime_error("weight size mismatch");
@@ -72,13 +58,9 @@ public:
   }
 
   void reset_state() {
-    std::fill(w_.begin(), w_.end(), T{});
     std::fill(xhist_.begin(), xhist_.end(), T{});
     xhist_pos_ = 0;
-    if (fft_enabled_) {
-      std::fill(x_olap_.begin(), x_olap_.end(), T{});
-      sync_W_from_w();
-    }
+    if (fft_enabled_) std::fill(x_olap_.begin(), x_olap_.end(), T{});
   }
 
   // Unified process: x and d must have same length. y_out optional.
@@ -110,7 +92,6 @@ private:
   std::vector<T> w_;            // taps (length M)
   std::vector<T> xhist_;        // circular buffer for sample LMS/NLMS
   std::size_t xhist_pos_;
-  std::vector<T> xvec_buf_;     // pre-allocated scratch for xvec (avoids per-sample alloc)
 
   // FFT path (block algorithms only, M>32)
   bool fft_enabled_ = false;
@@ -168,11 +149,14 @@ private:
   }
 
   void process_samplewise(Span<const T> x, Span<const T> d, Span<T> y_out) {
+    // Pre-allocate xvec to avoid repeated allocations
+    std::vector<T> xvec(M_);
+
     for (std::size_t n = 0; n < x.size(); ++n) {
       push_sample(x[n]);
-      get_xvec_into(xvec_buf_);
+      get_xvec_into(xvec);
 
-      T y = dot_wH_x(xvec_buf_);
+      T y = dot_wH_x(xvec);
       if (!y_out.empty()) y_out[n] = y;
 
       T e = d[n] - y;
@@ -181,9 +165,9 @@ private:
       if (alg_ == Algorithm::NLMS) {
         // Use SIMD kernel for sum of squared magnitudes
         if constexpr (is_complex_v<T>) {
-          denom = p_.eps + kernels::sum_norm_cf32(xvec_buf_.data(), M_);
+          denom = p_.eps + kernels::sum_norm_cf32(xvec.data(), M_);
         } else {
-          denom = p_.eps + kernels::sum_squares_f32(xvec_buf_.data(), M_);
+          denom = p_.eps + kernels::sum_squares_f32(xvec.data(), M_);
         }
       }
       float g = p_.mu / denom;
@@ -192,76 +176,64 @@ private:
       // Use SIMD kernel for fused multiply-add
       T scale = g * conj_if_needed(e);
       if constexpr (is_complex_v<T>) {
-        kernels::fmac_cf32(w_.data(), scale, xvec_buf_.data(), M_);
+        kernels::fmac_cf32(w_.data(), scale, xvec.data(), M_);
       } else {
-        kernels::fmac_f32(w_.data(), scale, xvec_buf_.data(), M_);
+        kernels::fmac_f32(w_.data(), scale, xvec.data(), M_);
       }
     }
   }
 
   // --- time-domain block LMS / block NLMS (M <= 32) ---
-  // Processes data in blocks of M_ samples, updating weights after each block.
   void process_block_time(Span<const T> x, Span<const T> d, Span<T> y_out) {
-    const std::size_t N = x.size();
-    std::size_t offset = 0;
+    const std::size_t B = x.size();
+    std::vector<T> xvec;
+    std::vector<T> e(B);
 
-    while (offset < N) {
-      const std::size_t B = std::min(M_, N - offset);
+    for (std::size_t n = 0; n < B; ++n) {
+      push_sample(x[n]);
+      get_xvec(xvec);
+      T y = dot_wH_x(xvec);
+      e[n] = d[n] - y;
+      if (!y_out.empty()) y_out[n] = y;
+    }
 
-      // Forward pass: compute outputs and errors for this block using current weights
-      std::vector<T> e(B);
-      for (std::size_t n = 0; n < B; ++n) {
-        push_sample(x[offset + n]);
-        get_xvec_into(xvec_buf_);
-        T y = dot_wH_x(xvec_buf_);
-        e[n] = d[offset + n] - y;
-        if (!y_out.empty()) y_out[offset + n] = y;
-      }
+    std::vector<T> grad(M_, T{});
+    float energy = p_.eps;
 
-      // Backward pass: accumulate gradient over the block
-      std::vector<T> grad(M_, T{});
-      float energy = p_.eps;
+    // Snapshot the circular buffer after the block and index backward deterministically.
+    std::vector<T> hist = xhist_;
+    std::size_t pos = xhist_pos_;
 
-      // Snapshot circular buffer state after this block
-      std::vector<T> hist = xhist_;
-      std::size_t pos = xhist_pos_;
+    auto hist_at = [&](std::size_t back) -> T {
+      std::size_t idx = (pos + M_ - 1 - (back % M_)) % M_;
+      return hist[idx];
+    };
 
-      auto hist_at = [&](std::size_t back) -> T {
-        std::size_t idx = (pos + M_ - 1 - (back % M_)) % M_;
-        return hist[idx];
-      };
+    // Pre-allocate xv to avoid repeated allocations in the loop
+    std::vector<T> xv(M_);
+    for (std::size_t n = 0; n < B; ++n) {
+      for (std::size_t k = 0; k < M_; ++k) xv[k] = hist_at((B - 1 - n) + k);
 
-      for (std::size_t n = 0; n < B; ++n) {
-        for (std::size_t k = 0; k < M_; ++k)
-          xvec_buf_[k] = hist_at((B - 1 - n) + k);
-
-        if constexpr (is_complex_v<T>) {
-          energy += kernels::sum_norm_cf32(xvec_buf_.data(), M_);
-        } else {
-          energy += kernels::sum_squares_f32(xvec_buf_.data(), M_);
-        }
-
-        T ce = conj_if_needed(e[n]);
-        if constexpr (is_complex_v<T>) {
-          kernels::fmac_cf32(grad.data(), ce, xvec_buf_.data(), M_);
-        } else {
-          kernels::fmac_f32(grad.data(), ce, xvec_buf_.data(), M_);
-        }
-      }
-
-      // Weight update
-      float denom = 1.0f;
-      if (alg_ == Algorithm::BLOCK_NLMS) denom = energy;
-      float g = p_.mu / denom;
-
+      // Use SIMD kernels for gradient accumulation and energy computation
+      T ce = conj_if_needed(e[n]);
       if constexpr (is_complex_v<T>) {
-        T gval{g, 0.0f};
-        kernels::fmac_cf32(w_.data(), gval, grad.data(), M_);
+        kernels::fmac_cf32(grad.data(), ce, xv.data(), M_);
+        energy += kernels::sum_norm_cf32(xv.data(), M_);
       } else {
-        kernels::fmac_f32(w_.data(), g, grad.data(), M_);
+        kernels::fmac_f32(grad.data(), ce, xv.data(), M_);
+        energy += kernels::sum_squares_f32(xv.data(), M_);
       }
+    }
 
-      offset += B;
+    float denom = 1.0f;
+    if (alg_ == Algorithm::BLOCK_NLMS) denom = energy;
+    float g = p_.mu / denom;
+
+    // Use SIMD for final weight update: w += g * grad
+    if constexpr (is_complex_v<T>) {
+      kernels::fmac_cf32(w_.data(), T{g, 0.0f}, grad.data(), M_);
+    } else {
+      kernels::fmac_f32(w_.data(), g, grad.data(), M_);
     }
   }
 
@@ -373,24 +345,15 @@ private:
       sync_W_from_w();
 
       // update overlap: last M-1 of [old_overlap, x_block]
-      // Optimized: shift in-place without intermediate vector
       if (M_ > 1) {
+        std::vector<T> u_time;
+        u_time.reserve((M_ - 1) + L);
+        for (std::size_t i = 0; i < M_ - 1; ++i) u_time.push_back(x_olap_[i]);
+        for (std::size_t i = 0; i < L; ++i) u_time.push_back(x[idx + i]);
+
         const std::size_t need = M_ - 1;
-        const std::size_t total = need + L;
-        if (L >= need) {
-          // All overlap comes from the new block
-          for (std::size_t i = 0; i < need; ++i) {
-            x_olap_[i] = x[idx + L - need + i];
-          }
-        } else {
-          // Shift old overlap left, append new data
-          std::size_t from_old = need - L;
-          for (std::size_t i = 0; i < from_old; ++i) {
-            x_olap_[i] = x_olap_[L + i];
-          }
-          for (std::size_t i = 0; i < L; ++i) {
-            x_olap_[from_old + i] = x[idx + i];
-          }
+        for (std::size_t i = 0; i < need; ++i) {
+          x_olap_[i] = u_time[u_time.size() - need + i];
         }
       }
 

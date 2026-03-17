@@ -111,9 +111,8 @@ inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
   const float* pa = reinterpret_cast<const float*>(a);
   const float* pb = reinterpret_cast<const float*>(b);
 
-  // Accumulators for real and imaginary parts
-  __m256 acc_re = _mm256_setzero_ps();
-  __m256 acc_im = _mm256_setzero_ps();
+  // Single interleaved accumulator [re, im, re, im, ...]
+  __m256 acc = _mm256_setzero_ps();
 
   // Sign mask for conjugate: negate imaginary parts of 'a'
   // Pattern: [1, -1, 1, -1, 1, -1, 1, -1] for [re, im, re, im, ...]
@@ -130,42 +129,39 @@ inline cf32 dot_product_cf32(const cf32* a, const cf32* b, std::size_t n) {
     __m256 va_conj = _mm256_mul_ps(va, conj_mask);
 
     // Complex multiply: conj(a) * b
-    // va_conj = [ar0, -ai0, ar1, -ai1, ar2, -ai2, ar3, -ai3]
-    // vb      = [br0,  bi0, br1,  bi1, br2,  bi2, br3,  bi3]
-
-    // Real part: ar*br - (-ai)*bi = ar*br + ai*bi
-    // Imag part: ar*bi + (-ai)*br = ar*bi - ai*br
-
+    // Result: (ar*br + ai*bi) + j*(ar*bi - ai*br)
     __m256 ar = _mm256_moveldup_ps(va_conj);  // [ar, ar, ar, ar, ...]
     __m256 ai = _mm256_movehdup_ps(va_conj);  // [-ai, -ai, -ai, -ai, ...]
 
-    __m256 t1 = _mm256_mul_ps(ar, vb);                           // [ar*br, ar*bi, ...]
-    __m256 vb_swap = _mm256_shuffle_ps(vb, vb, 0xB1);            // [bi, br, bi, br, ...]
-    __m256 t2 = _mm256_mul_ps(ai, vb_swap);                      // [-ai*bi, -ai*br, ...]
+    __m256 vb_swap = _mm256_shuffle_ps(vb, vb, 0xB1);  // [bi, br, bi, br, ...]
+    __m256 t2 = _mm256_mul_ps(ai, vb_swap);            // [-ai*bi, -ai*br, ...]
 
-    __m256 prod = _mm256_addsub_ps(t1, t2);  // [ar*br+ai*bi, ar*bi-ai*br, ...]
+    // addsub: even positions add, odd positions subtract
+    // prod[even] = ar*br - (-ai*bi) = ar*br + ai*bi (real)
+    // prod[odd]  = ar*bi + (-ai*br) = ar*bi - ai*br (imag)
+    __m256 prod = _mm256_addsub_ps(_mm256_mul_ps(ar, vb), t2);
 
-    // Accumulate: extract real and imag parts
-    // prod = [re0, im0, re1, im1, re2, im2, re3, im3]
-    acc_re = _mm256_add_ps(acc_re, _mm256_and_ps(prod, _mm256_castsi256_ps(_mm256_set_epi32(0, -1, 0, -1, 0, -1, 0, -1))));
-    acc_im = _mm256_add_ps(acc_im, _mm256_and_ps(prod, _mm256_castsi256_ps(_mm256_set_epi32(-1, 0, -1, 0, -1, 0, -1, 0))));
+    acc = _mm256_add_ps(acc, prod);
   }
 
-  // Horizontal sum for real part
-  __m128 hi_re = _mm256_extractf128_ps(acc_re, 1);
-  __m128 lo_re = _mm256_castps256_ps128(acc_re);
-  __m128 sum4_re = _mm_add_ps(lo_re, hi_re);
-  sum4_re = _mm_add_ps(sum4_re, _mm_movehl_ps(sum4_re, sum4_re));
-  sum4_re = _mm_add_ss(sum4_re, _mm_shuffle_ps(sum4_re, sum4_re, 1));
-  float re = _mm_cvtss_f32(sum4_re);
+  // Extract real (even indices) and imaginary (odd indices) parts
+  // acc = [re0, im0, re1, im1 | re2, im2, re3, im3]
+  __m128 lo = _mm256_castps256_ps128(acc);   // [re0, im0, re1, im1]
+  __m128 hi = _mm256_extractf128_ps(acc, 1); // [re2, im2, re3, im3]
 
-  // Horizontal sum for imaginary part
-  __m128 hi_im = _mm256_extractf128_ps(acc_im, 1);
-  __m128 lo_im = _mm256_castps256_ps128(acc_im);
-  __m128 sum4_im = _mm_add_ps(lo_im, hi_im);
-  sum4_im = _mm_add_ps(sum4_im, _mm_movehl_ps(sum4_im, sum4_im));
-  sum4_im = _mm_add_ss(sum4_im, _mm_shuffle_ps(sum4_im, sum4_im, 1));
-  float im = _mm_cvtss_f32(sum4_im);
+  // Deinterleave using shuffle: 0x88 selects elements 0,2; 0xDD selects elements 1,3
+  __m128 reals = _mm_shuffle_ps(lo, hi, 0x88);  // [re0, re1, re2, re3]
+  __m128 imags = _mm_shuffle_ps(lo, hi, 0xDD);  // [im0, im1, im2, im3]
+
+  // Horizontal sum for reals
+  __m128 sum_re = _mm_add_ps(reals, _mm_movehl_ps(reals, reals));
+  sum_re = _mm_add_ss(sum_re, _mm_shuffle_ps(sum_re, sum_re, 1));
+  float re = _mm_cvtss_f32(sum_re);
+
+  // Horizontal sum for imags
+  __m128 sum_im = _mm_add_ps(imags, _mm_movehl_ps(imags, imags));
+  sum_im = _mm_add_ss(sum_im, _mm_shuffle_ps(sum_im, sum_im, 1));
+  float im = _mm_cvtss_f32(sum_im);
 
   // Handle remaining elements
   for (; i < n; ++i) {

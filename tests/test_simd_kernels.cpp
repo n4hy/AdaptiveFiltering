@@ -60,6 +60,14 @@ void conj_mul_cf32(cf32* out, const cf32* a, const cf32* b, std::size_t n) {
   for (std::size_t i = 0; i < n; ++i) out[i] = std::conj(a[i]) * b[i];
 }
 
+void fmac_cf32(cf32* out, cf32 scale, const cf32* a, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) out[i] += scale * a[i];
+}
+
+void scale_inplace_cf32(cf32* a, float scale, std::size_t n) {
+  for (std::size_t i = 0; i < n; ++i) a[i] *= scale;
+}
+
 } // namespace ref
 
 int main() {
@@ -181,6 +189,62 @@ int main() {
     for (std::size_t i = 0; i < n; ++i) {
       REQUIRE(approx_eq(out_ref[i], out_simd[i]));
     }
+  }
+  std::printf("PASS\n");
+
+  // Test complex fused multiply-add
+  std::printf("  fmac_cf32: ");
+  for (std::size_t n : sizes) {
+    std::vector<cf32> a(n), out_ref(n), out_simd(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      a[i] = cf32{gauss(rng), gauss(rng)};
+      out_ref[i] = out_simd[i] = cf32{gauss(rng), gauss(rng)};
+    }
+    cf32 scale{gauss(rng), gauss(rng)};
+
+    ref::fmac_cf32(out_ref.data(), scale, a.data(), n);
+    adapt::kernels::fmac_cf32(out_simd.data(), scale, a.data(), n);
+
+    for (std::size_t i = 0; i < n; ++i) {
+      REQUIRE(approx_eq(out_ref[i], out_simd[i]));
+    }
+  }
+  std::printf("PASS\n");
+
+  // Test complex scale in-place
+  std::printf("  scale_inplace_cf32: ");
+  for (std::size_t n : sizes) {
+    std::vector<cf32> a_ref(n), a_simd(n);
+    for (std::size_t i = 0; i < n; ++i) {
+      a_ref[i] = a_simd[i] = cf32{gauss(rng), gauss(rng)};
+    }
+    float scale = gauss(rng);
+
+    ref::scale_inplace_cf32(a_ref.data(), scale, n);
+    adapt::kernels::scale_inplace_cf32(a_simd.data(), scale, n);
+
+    for (std::size_t i = 0; i < n; ++i) {
+      REQUIRE(approx_eq(a_ref[i], a_simd[i]));
+    }
+  }
+  std::printf("PASS\n");
+
+  // Test edge case: n=0 (should not crash)
+  std::printf("  edge case n=0: ");
+  {
+    float dummy_f = 1.0f;
+    cf32 dummy_c{1.0f, 1.0f};
+
+    // These should all handle n=0 gracefully without crashing
+    (void)adapt::kernels::dot_product_f32(&dummy_f, &dummy_f, 0);
+    (void)adapt::kernels::dot_product_cf32(&dummy_c, &dummy_c, 0);
+    (void)adapt::kernels::sum_squares_f32(&dummy_f, 0);
+    (void)adapt::kernels::sum_norm_cf32(&dummy_c, 0);
+    adapt::kernels::fmac_f32(&dummy_f, 1.0f, &dummy_f, 0);
+    adapt::kernels::fmac_cf32(&dummy_c, dummy_c, &dummy_c, 0);
+    adapt::kernels::mul_cf32(&dummy_c, &dummy_c, &dummy_c, 0);
+    adapt::kernels::conj_mul_cf32(&dummy_c, &dummy_c, &dummy_c, 0);
+    adapt::kernels::scale_inplace_cf32(&dummy_c, 1.0f, 0);
   }
   std::printf("PASS\n");
 
